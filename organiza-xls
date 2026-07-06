@@ -1,0 +1,82 @@
+!/usr/bin/env python3
+"""
+Converte um orçamento Procempa (.xlsx) aplicando 4 regras:
+1) Remove linhas 1-7 (cabeçalho/metadados)
+2) Remove a partir da linha 45 (TOTAL, impostos, observações)
+3) Cria coluna "Servico" com o item da primeira coluna (ex.:
+   "Instalação Primeira Infraestrutura de Rede Local")
+4) Mantém "Valor (R$)" só como cabeçalho da coluna, sem repetir em cada linha
+
+Uso: python3 convert_orcamento.py entrada.xlsx saida.xlsx
+"""
+import sys
+import openpyxl
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
+
+
+def convert(input_path, output_path, sheet_name=None):
+    wb = openpyxl.load_workbook(input_path, data_only=True)
+    ws = wb[sheet_name] if sheet_name else wb.active
+
+    # Linhas de dados válidas: da 8 até a linha anterior ao TOTAL (regra 1 e 2)
+    START_ROW = 8
+    rows = []
+    for row in ws.iter_rows(min_row=START_ROW, max_row=ws.max_row):
+        values = [c.value for c in row]
+        # Regra 2: para ao encontrar TOTAL (cobre o caso de a linha 45 mudar de número)
+        if values[0] and isinstance(values[0], str) and values[0].strip().upper() == "TOTAL":
+            break
+        rows.append(values)
+
+    servico_atual = None
+    output_rows = []
+    for values in rows:
+        item, _, preco_unit, qtd, valor = (values + [None] * 5)[:5]
+        if item is None or str(item).strip() == "":
+            continue
+        # Linha de categoria/serviço: reconhecida pelos cabeçalhos repetidos
+        # "Preço Unitário" e "Valor (R$)" nas colunas C e E
+        is_categoria = (
+            isinstance(preco_unit, str) and preco_unit.strip() == "Preço Unitário"
+        ) and (
+            isinstance(valor, str) and valor.strip() == "Valor (R$)"
+        )
+        if is_categoria:
+            servico_atual = str(item).strip()
+            continue  # regra 4: não repete o cabeçalho "Valor (R$)" como dado
+        output_rows.append([servico_atual, item, preco_unit, qtd, valor])
+
+    # Monta a planilha de saída
+    out_wb = openpyxl.Workbook()
+    out_ws = out_wb.active
+    out_ws.title = "Orçamento"
+
+    headers = ["Servico", "Item", "Preço Unitário", "Quantidade", "Valor (R$)"]
+    out_ws.append(headers)
+    header_fill = PatternFill(start_color="D9D9D9", end_color="D9D9D9", fill_type="solid")
+    for col_idx, _ in enumerate(headers, start=1):
+        cell = out_ws.cell(row=1, column=col_idx)
+        cell.font = Font(bold=True)
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+
+    for r in output_rows:
+        out_ws.append(r)
+
+    # Larguras de coluna
+    widths = [42, 55, 16, 12, 14]
+    for i, w in enumerate(widths, start=1):
+        out_ws.column_dimensions[get_column_letter(i)].width = w
+
+    out_ws.freeze_panes = "A2"
+    out_wb.save(output_path)
+    return len(output_rows)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        print("Uso: python3 convert_orcamento.py entrada.xlsx saida.xlsx")
+        sys.exit(1)
+    n = convert(sys.argv[1], sys.argv[2])
+    print(f"OK: {n} itens gerados em {sys.argv[2]}")
